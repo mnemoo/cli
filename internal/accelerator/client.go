@@ -190,6 +190,17 @@ func (c *Client) connect(ctx context.Context) error {
 	return nil
 }
 
+// Stop the writer before reusing its source. Closing the pipe can send the
+// original error back through the writer, so only join independent failures.
+func abortPayload(reader *io.PipeReader, done <-chan error, cause error) error {
+	_ = reader.CloseWithError(cause)
+	writerErr := <-done
+	if writerErr == nil || errors.Is(writerErr, io.ErrClosedPipe) || errors.Is(writerErr, cause) || errors.Is(cause, writerErr) {
+		return cause
+	}
+	return errors.Join(cause, writerErr)
+}
+
 func (c *Client) Upload(ctx context.Context, body io.Reader, size int64, contentType, remoteURL string, onRead func(int64), onBodySent func()) error {
 	if err := c.Connect(ctx); err != nil {
 		return err
@@ -241,17 +252,13 @@ func (c *Client) Upload(ctx context.Context, body io.Reader, size int64, content
 		}()
 		if offset > 0 {
 			if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
-				_ = reader.CloseWithError(err)
-				<-encryptErr
-				return fmt.Errorf("rebuilding encrypted resume prefix: %w", err)
+				return fmt.Errorf("rebuilding encrypted resume prefix: %w", abortPayload(reader, encryptErr, err))
 			}
 		}
 
 		request, err := c.newRequest(ctx, http.MethodPost, path, reader)
 		if err != nil {
-			_ = reader.CloseWithError(err)
-			<-encryptErr
-			return err
+			return abortPayload(reader, encryptErr, err)
 		}
 		request.ContentLength = total - offset
 		request.Header.Set("Content-Type", "application/octet-stream")
@@ -543,9 +550,7 @@ func (c *Client) speedTestLane(ctx context.Context, size int64) (speedTestLaneRe
 	}()
 	request, err := c.newRequest(ctx, http.MethodPost, "/v1/speedtest", reader)
 	if err != nil {
-		_ = reader.CloseWithError(err)
-		<-encryptErr
-		return speedTestLaneResult{}, err
+		return speedTestLaneResult{}, abortPayload(reader, encryptErr, err)
 	}
 	request.ContentLength = encryptedStreamSize(int64(len(speedTestMetadata)), size)
 	request.Header.Set("Content-Type", "application/octet-stream")
@@ -553,9 +558,7 @@ func (c *Client) speedTestLane(ctx context.Context, size int64) (speedTestLaneRe
 	request.Header.Set(headerPlainSize, strconv.FormatInt(size, 10))
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		_ = reader.CloseWithError(err)
-		<-encryptErr
-		return speedTestLaneResult{}, fmt.Errorf("running accelerator speedtest lane: %w", err)
+		return speedTestLaneResult{}, fmt.Errorf("running accelerator speedtest lane: %w", abortPayload(reader, encryptErr, err))
 	}
 	encryptorErr := <-encryptErr
 	defer func() { _ = response.Body.Close() }()

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mnemoo/cli/internal/testutil"
 	"github.com/mnemoo/cli/internal/upload"
 )
 
@@ -14,11 +15,7 @@ func TestStoreTracksProgressAndSecuresFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if info, err := os.Stat(dir); err != nil {
-		t.Fatalf("stat store: %v", err)
-	} else if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("store permissions = %o, want 700", got)
-	}
+	testutil.RequireMode(t, dir, os.ModeDir|0o700)
 
 	handle, err := store.Start(Record{
 		ID: "test-operation", Source: "test", Team: "team", Game: "game", Type: "math",
@@ -27,11 +24,7 @@ func TestStoreTracksProgressAndSecuresFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start operation: %v", err)
 	}
-	if info, err := os.Stat(store.path(handle.ID())); err != nil {
-		t.Fatalf("stat record: %v", err)
-	} else if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("record permissions = %o, want 600", got)
-	}
+	testutil.RequireMode(t, store.path(handle.ID()), 0o600)
 
 	snapshot := upload.TransferSnapshot{
 		UploadedBytes: 75, ConfirmedBytes: 50, TotalBytes: 100,

@@ -19,6 +19,27 @@ import (
 	"time"
 )
 
+func TestAbortPayloadPreservesIndependentErrors(t *testing.T) {
+	cause := errors.New("request failed")
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := writer.Write([]byte("payload"))
+		done <- err
+	}()
+	if err := abortPayload(reader, done, cause); err != cause {
+		t.Fatalf("pipe repeated the request error: %v", err)
+	}
+
+	reader, writer = io.Pipe()
+	_ = writer.CloseWithError(io.ErrUnexpectedEOF)
+	done <- io.ErrUnexpectedEOF
+	err := abortPayload(reader, done, cause)
+	if !errors.Is(err, cause) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("lost an independent writer error: %v", err)
+	}
+}
+
 func TestAcceleratorStagesEncryptedStreamAndUploadsRemotely(t *testing.T) {
 	password := "correct horse battery staple"
 	server, relayURL, closeRelay := newTestRelay(t, password)

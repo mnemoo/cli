@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mnemoo/cli/internal/testutil"
 )
 
 func TestMLRPreviewAndChangeWithoutFingerprint(t *testing.T) {
@@ -44,13 +46,7 @@ func TestMLRPreviewAndChangeWithoutFingerprint(t *testing.T) {
 	if backup, err := os.ReadFile(changed.BackupPath); err != nil || string(backup) != string(original) {
 		t.Fatalf("backup mismatch: %v %q", err, backup)
 	}
-	info, err := os.Stat(changed.BackupPath)
-	if err != nil {
-		t.Fatalf("stat backup: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("backup permissions = %v", info.Mode().Perm())
-	}
+	testutil.RequireMode(t, changed.BackupPath, 0o600)
 }
 
 func TestParseAnalyticsRangeDefaultsAndRejectsReverseRange(t *testing.T) {

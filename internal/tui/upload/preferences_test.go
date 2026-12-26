@@ -1,9 +1,10 @@
 package upload
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mnemoo/cli/internal/testutil"
 )
 
 func TestUploadPreferencesDefaultToPublish(t *testing.T) {
@@ -30,13 +31,7 @@ func TestUploadPreferencesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save preferences: %v", err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat preferences: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("preferences permissions = %o, want 600", info.Mode().Perm())
-	}
+	testutil.RequireMode(t, path, 0o600)
 	loaded, _, err := loadUploadPreferences()
 	if err != nil {
 		t.Fatalf("reload preferences: %v", err)
