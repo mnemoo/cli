@@ -13,7 +13,7 @@ import (
 )
 
 type LoginSuccessMsg struct {
-	User *auth.User
+	Session *auth.Session
 }
 
 type loginErrorMsg struct {
@@ -145,7 +145,7 @@ func (m Model) View() string {
 	case stateInput:
 		b.WriteString("  Enter your session ID (SID):\n\n")
 		b.WriteString("  " + m.input.View() + "\n\n")
-		b.WriteString("  " + hintStyle.Render("Read the README.md file for gathering session ID guide.") + "\n")
+		b.WriteString("  " + hintStyle.Render("Sign in at studio.engine.io and paste the current sid cookie value.") + "\n")
 		b.WriteString("  " + hintStyle.Render("Press Enter to login • Ctrl+C to quit") + "\n")
 
 	case stateLoading:
@@ -161,10 +161,10 @@ func (m Model) View() string {
 
 func doLogin(sid string) tea.Cmd {
 	return func() tea.Msg {
-		user, err := auth.Login(sid)
+		session, err := auth.Login(sid)
 		if err != nil {
 			return loginErrorMsg{err: err}
 		}
-		return LoginSuccessMsg{User: user}
+		return LoginSuccessMsg{Session: session}
 	}
 }

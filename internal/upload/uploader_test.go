@@ -221,7 +221,7 @@ func TestTransferLimiterPrioritizesFileWithoutActivePUT(t *testing.T) {
 	}()
 	time.Sleep(10 * time.Millisecond)
 
-	initial[0].markBodySent()
+	initial[0].release()
 	select {
 	case result := <-small:
 		if result.err != nil {
@@ -532,5 +532,58 @@ func TestSinglePartRefreshesExpiredPresignedURL(t *testing.T) {
 	}
 	if retries := uploader.Tracker.Snapshot().Files[0].Retries; retries != 1 {
 		t.Fatalf("retries = %d, want 1", retries)
+	}
+}
+
+type scratchClient struct {
+	Client
+	objects []api.ScratchObject
+}
+
+func (c scratchClient) ListScratch(context.Context, string, string, string) ([]api.ScratchObject, error) {
+	return c.objects, nil
+}
+
+func (c scratchClient) DeleteFiles(_ context.Context, _, _ string, paths []string) (*api.DeleteResponse, error) {
+	return &api.DeleteResponse{FailedPaths: paths}, nil
+}
+
+func TestStudioScratchPlan(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{"index.html": "new", "saved": "old", "renamed": "copy", "same": "same"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obj := func(key, data string) api.ScratchObject {
+		h, err := computeSingleETag(strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api.ScratchObject{Key: key, ETag: h.ETag, Size: int64(len(data))}
+	}
+	client := scratchClient{objects: []api.ScratchObject{
+		obj("/front/index.html", "old"), obj("front/same", "same"),
+		obj("my-front-team/game/scratch/front/assets/old file", "copy"),
+		obj("math/front/other", "other"), obj("front/../math/other", "other"),
+	}}
+	plan, err := NewUploader(client).Plan(t.Context(), "team", "game", "front", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Unchanged) != 1 || len(plan.ToUpload) != 2 || len(plan.ToCopy) != 1 || len(plan.ToDelete) != 1 {
+		t.Fatalf("unexpected plan: %d unchanged, %d uploads, %d copies, %d deletes",
+			len(plan.Unchanged), len(plan.ToUpload), len(plan.ToCopy), len(plan.ToDelete))
+	}
+	if plan.ToCopy[0].RemoteKey != "/front/renamed" || plan.ToCopy[0].SourceKey != "/front/assets/old file" || plan.ToDelete[0].RemoteKey != plan.ToCopy[0].SourceKey {
+		t.Fatal("copy and delete must reference the same original scratch file")
+	}
+}
+
+func TestStudioPartialDeleteStopsUpload(t *testing.T) {
+	plan := &UploadPlan{ToDelete: []PlanEntry{{RemoteKey: "/front/old"}}}
+	err := NewUploader(scratchClient{}).Execute(t.Context(), plan, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "/front/old") {
+		t.Fatalf("expected failed path, got %v", err)
 	}
 }

@@ -1,57 +1,46 @@
 package auth
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
-	"net/http"
-	"os"
-	"time"
 
+	"github.com/mnemoo/cli/internal/api"
 	"github.com/mnemoo/cli/internal/stake"
 )
 
-var apiBaseURL = getAPIBaseURL()
-
-func getAPIBaseURL() string {
-	if u := os.Getenv("STAKE_API_URL"); u != "" {
-		return u
-	}
-	return "https://studio.engine.io/api"
-}
+var ErrSessionExpired = api.ErrSessionExpired
+var errAccountMismatch = errors.New("saved session belongs to a different account, sign in again")
 
 type User = stake.User
 
-var httpClient = &http.Client{
-	Timeout: 10 * time.Second,
+// Session keeps the verified identity and its client together. A subsequent
+// keyring or environment lookup could select a different account.
+type Session struct {
+	*User
+	Client *api.Client
 }
 
-func ValidateSession(sid string) (*User, error) {
-	req, err := http.NewRequest("GET", apiBaseURL+"/users", nil)
+func ValidateSession(sid string) (*Session, error) {
+	client := api.NewClient(sid)
+	user, err := client.GetCurrentUser(context.Background())
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, err
 	}
-	req.AddCookie(&http.Cookie{Name: "sid", Value: sid})
+	return &Session{User: user, Client: client}, nil
+}
 
-	resp, err := httpClient.Do(req)
+func savedSession(accountID string) (*Session, error) {
+	sid, err := GetSID(accountID)
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("reading keyring: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, ErrSessionExpired
+	session, err := ValidateSession(sid)
+	if err != nil {
+		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode)
+	if session.ID != accountID {
+		return nil, errAccountMismatch
 	}
-
-	var user User
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	if user.ID == "" {
-		return nil, fmt.Errorf("empty user ID in response")
-	}
-
-	return &user, nil
+	return session, nil
 }

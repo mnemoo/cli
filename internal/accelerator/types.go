@@ -5,6 +5,7 @@ import "time"
 const (
 	protocolVersion          = 2
 	relayParallelConnections = 4
+	speedTestChunkSize       = int64(8 * 1024 * 1024)
 )
 
 var speedTestMetadata = []byte(`{"kind":"speedtest","version":1}`)

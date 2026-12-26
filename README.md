@@ -287,9 +287,12 @@ limits.
 
 `stakecli` authenticates against the Stake Engine API with the same
 session cookie (`sid`) your browser uses on
-[studio.engine.io](https://studio.engine.io). On interactive launch, you
-will be asked to paste your SID; it is then stored securely in your OS
-keychain and reused on subsequent runs.
+[studio.engine.io](https://studio.engine.io). The interactive login checks
+your SID with `GET /api/users` before saving it in your OS keychain.
+
+`STAKE_SID` takes precedence over saved accounts, including in interactive
+mode. Unset it to use the keychain. For `401`, sign in again and replace
+the old SID. For `403`, check your Studio permissions.
 
 > We are working with the Stake Engine team on adding a more convenient
 > way to obtain API tokens. Once that lands, `stakecli` will support the

@@ -103,10 +103,9 @@ stakecli upload ... \
 
 ## Streaming and performance
 
-StakeCLI keeps the existing multipart behavior: files above the multipart
-threshold are represented by 8 MiB parts and up to 16 PUT bodies are scheduled
-at once, with up to 32 outstanding operations. Relay intake uses four physical
-HTTP/1.1 connections. HTTP/2 is intentionally disabled for this hop because
+StakeCLI splits files larger than 100 MiB into 100 MiB parts and runs
+up to six simultaneous PUTs across ten active files. Relay intake uses
+four physical HTTP/1.1 connections. HTTP/2 is disabled for this hop because
 its concurrent streams would share one TCP connection and fail to accelerate
 routes where a single flow cannot fill the link. The accelerator adapter
 consumes the same `io.Reader`/`SectionReader` streams as direct upload.
@@ -123,7 +122,7 @@ The password KDF runs once while connecting, not for each byte or part.
 Authenticated framing adds 20 bytes per 1 MiB plaintext frame, about 0.002%.
 
 The CLI speedtest command and the TUI **Run 64 MiB speed test** action split an
-encrypted generated payload into the same 8 MiB parts and send them over the
+encrypted generated payload into 8 MiB parts and send them over the
 same four physical HTTP/1.1 connections, AES-GCM framing, and pinned TLS path
 used by multipart relay intake. The result is aggregate throughput measured
 over one shared wall-clock window, not the sum of unrelated per-request rates.

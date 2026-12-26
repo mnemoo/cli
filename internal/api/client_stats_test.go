@@ -42,9 +42,7 @@ func TestGameStatsAndGraphUsePortalContracts(t *testing.T) {
 	}))
 	defer server.Close()
 
-	previous := baseURL
-	baseURL = server.URL
-	defer func() { baseURL = previous }()
+	t.Setenv("STAKE_API_URL", server.URL)
 
 	client := NewClient("session")
 	stats, err := client.GetGameStats(context.Background(), "team", "game")

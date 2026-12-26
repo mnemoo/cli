@@ -12,14 +12,19 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mnemoo/cli/internal/stake"
 )
 
-var baseURL = getBaseURL()
+var (
+	ErrSessionExpired = errors.New("session expired or invalid")
+	ErrInvalidSID     = errors.New("invalid SID format, use only the sid cookie value from studio.engine.io")
+)
 
 const (
+	studioAPI               = "https://studio.engine.io/api"
 	maxErrorBodySize        = 64 * 1024
 	s3MaxConnections        = 32
 	s3SocketWriteBufferSize = 512 * 1024
@@ -27,13 +32,16 @@ const (
 )
 
 func getBaseURL() string {
-	if u := os.Getenv("STAKE_API_URL"); u != "" {
-		return u
+	u := strings.TrimRight(strings.TrimSpace(os.Getenv("STAKE_API_URL")), "/")
+	// The old origin redirects to Studio. A cross-domain redirect drops sid.
+	if u == "" || u == "https://stake-engine.com/api" {
+		return studioAPI
 	}
-	return "https://studio.engine.io/api"
+	return u
 }
 
 type Client struct {
+	baseURL  string
 	sid      string
 	http     *http.Client
 	s3http   *http.Client
@@ -41,6 +49,7 @@ type Client struct {
 }
 
 func NewClient(sid string) *Client {
+	sid = strings.TrimPrefix(strings.TrimSpace(sid), "sid=")
 	s3Transport := http.DefaultTransport.(*http.Transport).Clone()
 	s3Transport.MaxIdleConns = 100
 	s3Transport.MaxIdleConnsPerHost = s3MaxConnections
@@ -60,25 +69,32 @@ func NewClient(sid string) *Client {
 		}
 		return conn, nil
 	}
+	// A Studio API redirect can lead to the sign-in page. Never forward a
+	// session or a request body to a redirect target.
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
+		baseURL:  getBaseURL(),
 		sid:      sid,
-		http:     &http.Client{Timeout: 15 * time.Second},
+		http:     &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
 		s3http:   &http.Client{Transport: s3Transport},
-		longHTTP: &http.Client{},
+		longHTTP: &http.Client{CheckRedirect: noRedirect},
 	}
 }
 
 func (c *Client) GetCurrentUser(ctx context.Context) (*stake.User, error) {
 	var user stake.User
-	if err := c.getJSON(ctx, baseURL+"/users", &user); err != nil {
+	if err := c.getJSON(ctx, c.baseURL+"/users", &user); err != nil {
 		return nil, fmt.Errorf("get current user: %w", err)
+	}
+	if strings.TrimSpace(user.ID) == "" {
+		return nil, errors.New("get current user: missing user ID in Studio response")
 	}
 	return &user, nil
 }
 
 func (c *Client) ListTeams(ctx context.Context) ([]TeamListItem, error) {
 	var teams []TeamListItem
-	if err := c.getJSON(ctx, baseURL+"/teams", &teams); err != nil {
+	if err := c.getJSON(ctx, c.baseURL+"/teams", &teams); err != nil {
 		return nil, fmt.Errorf("list teams: %w", err)
 	}
 	return teams, nil
@@ -86,7 +102,7 @@ func (c *Client) ListTeams(ctx context.Context) ([]TeamListItem, error) {
 
 func (c *Client) ListTeamGames(ctx context.Context, teamSlug string) ([]TeamGameCard, error) {
 	var games []TeamGameCard
-	url := fmt.Sprintf("%s/teams/%s/games", baseURL, teamSlug)
+	url := fmt.Sprintf("%s/teams/%s/games", c.baseURL, teamSlug)
 	if err := c.getJSON(ctx, url, &games); err != nil {
 		return nil, fmt.Errorf("list games: %w", err)
 	}
@@ -95,7 +111,7 @@ func (c *Client) ListTeamGames(ctx context.Context, teamSlug string) ([]TeamGame
 
 func (c *Client) GetGameDetail(ctx context.Context, teamSlug, gameSlug string) (*TeamGameDetail, error) {
 	var detail TeamGameDetail
-	url := fmt.Sprintf("%s/teams/%s/games/%s", baseURL, teamSlug, gameSlug)
+	url := fmt.Sprintf("%s/teams/%s/games/%s", c.baseURL, teamSlug, gameSlug)
 	if err := c.getJSON(ctx, url, &detail); err != nil {
 		return nil, fmt.Errorf("game detail: %w", err)
 	}
@@ -104,7 +120,7 @@ func (c *Client) GetGameDetail(ctx context.Context, teamSlug, gameSlug string) (
 
 func (c *Client) GetGameVersions(ctx context.Context, teamSlug, gameSlug string) ([]GameVersionHistoryItem, error) {
 	var versions []GameVersionHistoryItem
-	url := fmt.Sprintf("%s/teams/%s/games/%s/versions", baseURL, teamSlug, gameSlug)
+	url := fmt.Sprintf("%s/teams/%s/games/%s/versions", c.baseURL, teamSlug, gameSlug)
 	if err := c.getJSON(ctx, url, &versions); err != nil {
 		return nil, fmt.Errorf("game versions: %w", err)
 	}
@@ -113,7 +129,7 @@ func (c *Client) GetGameVersions(ctx context.Context, teamSlug, gameSlug string)
 
 func (c *Client) GetTeamBalance(ctx context.Context, teamSlug string) (*TeamBalance, error) {
 	var balance TeamBalance
-	url := fmt.Sprintf("%s/teams/%s/balance", baseURL, teamSlug)
+	url := fmt.Sprintf("%s/teams/%s/balance", c.baseURL, teamSlug)
 	if err := c.getJSON(ctx, url, &balance); err != nil {
 		return nil, fmt.Errorf("team balance: %w", err)
 	}
@@ -127,7 +143,7 @@ func (c *Client) GetTeamStats(ctx context.Context, teamSlug string, start, end t
 		"start":    {fmt.Sprintf("%d", start.Unix())},
 		"end":      {fmt.Sprintf("%d", end.Unix())},
 	}
-	endpoint := fmt.Sprintf("%s/teams/%s/teamStats?%s", baseURL, teamSlug, query.Encode())
+	endpoint := fmt.Sprintf("%s/teams/%s/teamStats?%s", c.baseURL, teamSlug, query.Encode())
 	if err := c.getJSON(ctx, endpoint, &stats); err != nil {
 		return nil, fmt.Errorf("team stats: %w", err)
 	}
@@ -136,7 +152,7 @@ func (c *Client) GetTeamStats(ctx context.Context, teamSlug string, start, end t
 
 func (c *Client) GetPaymentMethod(ctx context.Context, teamSlug string) (*PaymentMethod, error) {
 	var method PaymentMethod
-	endpoint := fmt.Sprintf("%s/teams/%s/payments/method", baseURL, teamSlug)
+	endpoint := fmt.Sprintf("%s/teams/%s/payments/method", c.baseURL, teamSlug)
 	if err := c.getJSON(ctx, endpoint, &method); err != nil {
 		return nil, fmt.Errorf("payment method: %w", err)
 	}
@@ -158,7 +174,7 @@ func (c *Client) GetGameStatsRange(ctx context.Context, teamSlug, gameSlug strin
 
 func (c *Client) getGameStats(ctx context.Context, teamSlug, gameSlug string, query url.Values) (*GameStatsByModeResponse, error) {
 	var stats GameStatsByModeResponse
-	endpoint := fmt.Sprintf("%s/teams/%s/games/%s/stats", baseURL, teamSlug, gameSlug)
+	endpoint := fmt.Sprintf("%s/teams/%s/games/%s/stats", c.baseURL, teamSlug, gameSlug)
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
 	}
@@ -176,7 +192,7 @@ func (c *Client) GetGameGraph(ctx context.Context, teamSlug, gameSlug string, st
 		"start":    {fmt.Sprintf("%d", start.Unix())},
 		"end":      {fmt.Sprintf("%d", end.Unix())},
 	}
-	endpoint := fmt.Sprintf("%s/teams/%s/graph?%s", baseURL, teamSlug, query.Encode())
+	endpoint := fmt.Sprintf("%s/teams/%s/graph?%s", c.baseURL, teamSlug, query.Encode())
 	if err := c.getJSON(ctx, endpoint, &graph); err != nil {
 		return nil, fmt.Errorf("game graph: %w", err)
 	}
@@ -184,29 +200,7 @@ func (c *Client) GetGameGraph(ctx context.Context, teamSlug, gameSlug string, st
 }
 
 func (c *Client) getJSON(ctx context.Context, url string, dest any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
-	}
-	req.AddCookie(&http.Cookie{Name: "sid", Value: c.sid})
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("session expired (HTTP %d)", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode)
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
-		return fmt.Errorf("decoding response: %w", err)
-	}
-	return nil
+	return c.doJSON(ctx, c.http, http.MethodGet, url, nil, dest)
 }
 
 func (c *Client) postJSON(ctx context.Context, url string, body any, dest any) error {
@@ -222,17 +216,25 @@ func (c *Client) patchJSON(ctx context.Context, url string, body any, dest any) 
 }
 
 func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, url string, body any, dest any) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshaling body: %w", err)
+	var payload io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("marshaling body: %w", err)
+		}
+		payload = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, method, url, payload)
 	if err != nil {
 		return fmt.Errorf("creating request: %w", err)
 	}
+	cookie := &http.Cookie{Name: "sid", Value: c.sid}
+	if c.sid == "" || strings.ContainsAny(c.sid, " ,") || cookie.Valid() != nil {
+		return ErrInvalidSID
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.AddCookie(&http.Cookie{Name: "sid", Value: c.sid})
+	req.AddCookie(cookie)
 
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -240,17 +242,46 @@ func (c *Client) doJSON(ctx context.Context, hc *http.Client, method, url string
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("session expired (HTTP %d)", resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w (HTTP 401): refresh the Studio session in stakecli or STAKE_SID", ErrSessionExpired)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, readErrorBody(resp.Body))
+	if resp.StatusCode == http.StatusForbidden {
+		return errors.New("access denied (HTTP 403): check Studio access and team permissions")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if target, err := resp.Location(); err == nil && target.Host == req.URL.Host && target.Scheme == req.URL.Scheme {
+			switch strings.TrimRight(target.Path, "/") {
+			case "/signin", "/auth/login":
+				return fmt.Errorf("%w (HTTP %d redirect to sign-in)", ErrSessionExpired, resp.StatusCode)
+			}
+		}
+		return fmt.Errorf("unexpected Studio redirect (HTTP %d): check STAKE_API_URL", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if method == http.MethodGet {
+			return fmt.Errorf("unexpected response (HTTP %d)", resp.StatusCode)
+		}
+		message := readErrorBody(resp.Body)
+		// Studio can return a structured publish error with a non-2xx status.
+		if result, ok := dest.(*PublishResult); ok && json.Unmarshal([]byte(message), result) == nil && result.IsError() {
+			return nil
+		}
+		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, message)
 	}
 
-	if dest != nil {
-		if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
-			return fmt.Errorf("decoding response: %w", err)
+	if dest == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
+		// Studio accepts empty acknowledgements, including 200 and 204.
+		// InitMultiUpload checks for a session even though MultiCopy does not.
+		if errors.Is(err, io.EOF) {
+			switch dest.(type) {
+			case *CompleteResponse, *CopyResponse, *DeleteResponse, *MultiUploadInitResponse:
+				return nil
+			}
 		}
+		return fmt.Errorf("decoding response (HTTP %d): %w", resp.StatusCode, err)
 	}
 	return nil
 }

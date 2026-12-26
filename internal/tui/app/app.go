@@ -6,7 +6,6 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/mnemoo/cli/internal/api"
 	"github.com/mnemoo/cli/internal/auth"
 	conversationcore "github.com/mnemoo/cli/internal/conversations"
 	"github.com/mnemoo/cli/internal/service"
@@ -43,7 +42,7 @@ const (
 )
 
 type initDoneMsg struct {
-	user      *auth.User
+	session   *auth.Session
 	needLogin bool
 	err       error
 }
@@ -92,16 +91,17 @@ func New() Model {
 }
 
 func NewPublish(uploadType, path string, compliance coreupload.ComplianceOptions, updateApproval bool) Model {
-	return Model{
-		mode:              modePublish,
-		publishType:       uploadType,
-		publishPath:       path,
-		publishCompliance: compliance,
-		updateApproval:    updateApproval,
-		screen:            screenAccounts,
-		accounts:          accounts.NewSelector(),
-		spinner:           spinner.New(spinner.WithSpinner(spinner.Dot)),
+	m := New()
+	m.mode = modePublish
+	m.publishType = uploadType
+	m.publishPath = path
+	m.publishCompliance = compliance
+	m.updateApproval = updateApproval
+	if !auth.HasEnvSID() {
+		m.screen = screenAccounts
+		m.accounts = accounts.NewSelector()
 	}
+	return m
 }
 
 // Cleanup removes transient files owned by nested views.
@@ -110,7 +110,7 @@ func (m Model) Cleanup() {
 }
 
 func (m Model) Init() tea.Cmd {
-	if m.mode == modePublish {
+	if m.screen == screenAccounts {
 		return m.accounts.Init()
 	}
 	return tea.Batch(m.spinner.Tick, doInit())
@@ -135,10 +135,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.needLogin {
 			return m.switchToLogin()
 		}
-		m.user = msg.user
-		m.initAPIClient()
-		m.screen = screenMain
-		return m, nil
+		return m.startSession(msg.session)
 	}
 
 	switch m.screen {
@@ -191,6 +188,13 @@ func (m Model) View() tea.View {
 }
 
 func (m Model) updateInit(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.err != nil {
+		if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "enter" {
+			m.err = nil
+			return m, tea.Batch(m.spinner.Tick, doInit())
+		}
+		return m, nil
+	}
 	if tick, ok := msg.(spinner.TickMsg); ok {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(tick)
@@ -201,13 +205,7 @@ func (m Model) updateInit(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateLogin(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if success, ok := msg.(login.LoginSuccessMsg); ok {
-		m.user = success.User
-		m.initAPIClient()
-		if m.mode == modePublish {
-			return m.switchToTeams()
-		}
-		m.screen = screenMain
-		return m, nil
+		return m.startSession(success.Session)
 	}
 
 	var cmd tea.Cmd
@@ -221,7 +219,9 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q":
 			return m, tea.Quit
 		case "a":
-			return m.switchToAccounts()
+			if !auth.HasEnvSID() {
+				return m.switchToAccounts()
+			}
 		case "up", "k":
 			if m.mainCursor > 0 {
 				m.mainCursor--
@@ -254,29 +254,20 @@ func (m Model) updateAccounts(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if msg.ActiveAccount == nil {
-			m.user = nil
 			return m.switchToLogin()
 		}
-		m.user = &auth.User{
-			ID:    msg.ActiveAccount.ID,
-			Name:  msg.ActiveAccount.Name,
-			Email: msg.ActiveAccount.Email,
-			Image: msg.ActiveAccount.Image,
+		if m.user == nil || m.user.ID != msg.ActiveAccount.ID {
+			// Deleting the active profile may have selected another account.
+			m.user, m.service, m.conversationManager, m.err = nil, nil, nil, nil
+			m.screen = screenInit
+			return m, m.Init()
 		}
-		m.initAPIClient()
 		m.screen = screenMain
 		return m, nil
 	case accounts.NeedLoginMsg:
-		m.user = nil
 		return m.switchToLogin()
 	case accounts.SwitchedMsg:
-		m.user = msg.User
-		m.initAPIClient()
-		if m.mode == modePublish {
-			return m.switchToTeams()
-		}
-		m.screen = screenMain
-		return m, nil
+		return m.startSession(msg.Session)
 	default:
 		var cmd tea.Cmd
 		m.accounts, cmd = m.accounts.Update(msg)
@@ -292,6 +283,9 @@ func (m Model) updateTeams(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.switchToGames(t.Slug, t.Name)
 	case teams.GoBackMsg:
 		if m.mode == modePublish {
+			if auth.HasEnvSID() {
+				return m, tea.Quit
+			}
 			return m.switchToAccounts()
 		}
 		m.screen = screenMain
@@ -445,29 +439,21 @@ func (m Model) switchToPublishUpload(teamSlug, gameSlug string) (tea.Model, tea.
 	return m, m.upload.Init()
 }
 
-func (m *Model) initAPIClient() {
-	sid, err := auth.GetActiveSID()
-	if err != nil {
-		return
+func (m Model) startSession(session *auth.Session) (tea.Model, tea.Cmd) {
+	m.user = session.User
+	m.service = service.New(session.Client)
+	m.login = login.Model{}
+	if m.mode == modePublish {
+		return m.switchToTeams()
 	}
-	client := api.NewClient(sid)
-	m.service = service.New(client)
-	accountID := ""
-	if m.user != nil {
-		accountID = m.user.ID
-	}
-	manager, managerErr := conversationcore.NewDefaultManager(m.service, accountID)
-	if managerErr != nil {
-		m.err = managerErr
-		m.conversationManager = nil
-		return
-	}
-	m.conversationManager = manager
+	m.conversationManager, m.err = conversationcore.NewDefaultManager(m.service, m.user.ID)
+	m.screen = screenMain
+	return m, nil
 }
 
 func (m Model) viewInit() string {
 	if m.err != nil {
-		return fmt.Sprintf("\n  Error: %s\n  Press Ctrl+C to exit.\n", m.err.Error())
+		return fmt.Sprintf("\n  Error: %s\n  Enter: retry • Ctrl+C: exit\n", m.err.Error())
 	}
 	return fmt.Sprintf("\n  %s Loading...\n", m.spinner.View())
 }
@@ -488,13 +474,17 @@ func (m Model) viewMain() string {
 		b += fmt.Sprintf("  %s%s\n", cursor, item.label)
 	}
 
-	b += "\n  Enter: select • a: accounts • q: quit\n"
+	if auth.HasEnvSID() {
+		b += "\n  Using STAKE_SID • Enter: select • q: quit\n"
+	} else {
+		b += "\n  Enter: select • a: accounts • q: quit\n"
+	}
 	return b
 }
 
 func doInit() tea.Cmd {
 	return func() tea.Msg {
-		user, needLogin, err := auth.Init()
-		return initDoneMsg{user: user, needLogin: needLogin, err: err}
+		session, needLogin, err := auth.Init()
+		return initDoneMsg{session: session, needLogin: needLogin, err: err}
 	}
 }

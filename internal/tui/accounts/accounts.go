@@ -11,7 +11,7 @@ import (
 )
 
 type SwitchedMsg struct {
-	User *auth.User
+	Session *auth.Session
 }
 
 type GoBackMsg struct {
@@ -93,6 +93,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case accountsLoadedMsg:
 		m.accounts = msg.accounts
 		m.activeID = msg.activeID
+		if m.selector {
+			for i, acc := range m.accounts {
+				if acc.ID == m.activeID {
+					m.cursor = i
+					break
+				}
+			}
+		}
 		if m.cursor >= len(m.accounts) {
 			m.cursor = max(0, len(m.accounts)-1)
 		}
@@ -165,12 +173,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 				return m, nil
 			}
 			acc := m.accounts[m.cursor]
-			if acc.ID == m.activeID {
-				if m.selector {
-					return m, func() tea.Msg {
-						return SwitchedMsg{User: &auth.User{ID: acc.ID, Name: acc.Name, Email: acc.Email, Image: acc.Image}}
-					}
-				}
+			if acc.ID == m.activeID && !m.selector {
 				return m, nil
 			}
 			m.state = stateSwitching
@@ -260,11 +263,14 @@ func (m Model) View() string {
 
 func doSwitch(accountID string) tea.Cmd {
 	return func() tea.Msg {
-		user, err := auth.SwitchAccount(accountID)
+		session, err := auth.SwitchAccount(accountID)
+		if auth.NeedsLogin(err) {
+			return NeedLoginMsg{}
+		}
 		if err != nil {
 			return switchErrorMsg{err: err}
 		}
-		return SwitchedMsg{User: user}
+		return SwitchedMsg{Session: session}
 	}
 }
 

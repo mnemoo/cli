@@ -46,9 +46,7 @@ func TestConversationEndpoints(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	previous := baseURL
-	baseURL = server.URL
-	defer func() { baseURL = previous }()
+	t.Setenv("STAKE_API_URL", server.URL)
 
 	client := NewClient("session")
 	games, err := client.ListApprovalGames(context.Background(), "team")

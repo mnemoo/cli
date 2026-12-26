@@ -672,6 +672,20 @@ func TestSuccessfulUploadStartsAutomaticPublish(t *testing.T) {
 	}
 }
 
+func TestOutOfOrderUploadProgressStillPublishes(t *testing.T) {
+	model := New(nil, "team", "game", 120, 40)
+	model.stage = stageUploading
+	model.plan = &coreupload.UploadPlan{}
+	model.publishAfterUpload = true
+	model.progressTotal = 2
+	model, _ = model.updateUploading(uploadProgressMsg{coreupload.ProgressEvent{Phase: "upload", Current: 2}})
+	model, _ = model.updateUploading(uploadProgressMsg{coreupload.ProgressEvent{Phase: "upload", Current: 1}})
+	model, _ = model.updateUploading(uploadFinishedMsg{})
+	if !model.uploadSucceeded || !model.publishInFlight {
+		t.Fatal("late callback marked a completed upload cancelled")
+	}
+}
+
 func TestUploadErrorsPreventAutomaticPublish(t *testing.T) {
 	model := New(nil, "team", "game", 120, 40)
 	model.stage = stageUploading

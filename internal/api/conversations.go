@@ -12,7 +12,7 @@ import (
 // ListApprovalGames returns games that currently have an approval thread.
 func (c *Client) ListApprovalGames(ctx context.Context, team string) ([]stake.Game, error) {
 	var games []stake.Game
-	endpoint := fmt.Sprintf("%s/teams/%s/games?has_approval=true", baseURL, url.PathEscape(team))
+	endpoint := fmt.Sprintf("%s/teams/%s/games?has_approval=true", c.baseURL, url.PathEscape(team))
 	if err := c.getJSON(ctx, endpoint, &games); err != nil {
 		return nil, fmt.Errorf("list approval games: %w", err)
 	}
@@ -21,7 +21,7 @@ func (c *Client) ListApprovalGames(ctx context.Context, team string) ([]stake.Ga
 
 func (c *Client) GetApprovalConversation(ctx context.Context, team, game string) (*stake.ApprovalConversation, error) {
 	var conversation stake.ApprovalConversation
-	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s", baseURL, url.PathEscape(team), url.PathEscape(game))
+	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s", c.baseURL, url.PathEscape(team), url.PathEscape(game))
 	if err := c.getJSON(ctx, endpoint, &conversation); err != nil {
 		return nil, fmt.Errorf("get approval conversation: %w", err)
 	}
@@ -32,7 +32,7 @@ func (c *Client) GetApprovalConversation(ctx context.Context, team, game string)
 // existing approval. The Stake portal uses PATCH on the approval itself for
 // this operation; /update is reserved for changing the approval column.
 func (c *Client) UpdateApprovalVersion(ctx context.Context, team, game, kind string, version int) error {
-	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s", baseURL, url.PathEscape(team), url.PathEscape(game))
+	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s", c.baseURL, url.PathEscape(team), url.PathEscape(game))
 	body := struct {
 		Version int    `json:"version"`
 		Type    string `json:"type"`
@@ -52,7 +52,7 @@ func (c *Client) PostApprovalComment(ctx context.Context, team, game, comment st
 	if private {
 		suffix = "private"
 	}
-	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s/%s", baseURL, url.PathEscape(team), url.PathEscape(game), suffix)
+	endpoint := fmt.Sprintf("%s/teams/%s/approvals/%s/%s", c.baseURL, url.PathEscape(team), url.PathEscape(game), suffix)
 	body := struct {
 		Comment string   `json:"comment,omitempty"`
 		Assets  []string `json:"assets"`

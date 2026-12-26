@@ -2261,7 +2261,8 @@ func (m Model) updateUploading(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.Phase == "start" {
 			return m, waitForUploadProgress(m.uploadCh)
 		}
-		m.progressCurrent = msg.Current
+		// Concurrent PUT callbacks may arrive out of order.
+		m.progressCurrent = max(m.progressCurrent, msg.Current)
 		m.progressFile = msg.FileName
 		if msg.Error != nil {
 			m.progressErrors = append(m.progressErrors, fmt.Sprintf("%s: %v", msg.FileName, msg.Error))

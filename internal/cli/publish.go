@@ -231,5 +231,5 @@ func printPublishUsage(output *os.File) {
 	fmt.Fprintln(output)
 	fmt.Fprintln(output, "Interactive math publish always checks compliance and offers an extra confirmation on problems.")
 	fmt.Fprintln(output, "Headless mode skips compliance unless --compliance is set; reported issues never block upload or publish.")
-	fmt.Fprintln(output, "Interactive mode asks for account, team, and game, then uploads and publishes.")
+	fmt.Fprintln(output, "Interactive mode uses STAKE_SID or asks for an account, then asks for the team and game.")
 }

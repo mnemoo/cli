@@ -9,16 +9,10 @@ import (
 )
 
 const (
-	// MultipartThreshold follows the Stake Engine API contract: files above
-	// 100 MiB use multipart upload, smaller files use a single PUT.
-	MultipartThreshold int64 = 100 * 1024 * 1024
-	// PartSize is deliberately smaller than the multipart threshold so a large
-	// math book can keep several S3 connections busy without buffering huge
-	// chunks in memory.
-	PartSize int64 = 8 * 1024 * 1024
-	// ChunkSize is kept as a compatibility alias for callers that use the API
-	// threshold. Multipart hashing and upload offsets use PartSize instead.
-	ChunkSize = MultipartThreshold
+	// Studio uses the same chunk size for the hash worker and the PUT slices.
+	ChunkSize          int64 = 100 * 1024 * 1024
+	MultipartThreshold       = ChunkSize
+	PartSize                 = ChunkSize
 )
 
 type PartHash struct {
@@ -30,12 +24,11 @@ type PartHash struct {
 
 type ETagResult struct {
 	ETag  string     // quoted ETag for the whole file
-	Parts []PartHash // non-nil only for multipart
+	Parts []PartHash // includes one part at exactly ChunkSize
 }
 
-// ComputeETag calculates the S3-compatible ETag for a file.
-// Small files (<=MultipartThreshold): simple MD5.
-// Large files: composite MD5 over PartSize chunks plus the part count suffix.
+// ComputeETag mirrors Studio's files worker. At exactly ChunkSize the worker
+// produces a composite tag with suffix "-1", but the file still uses one PUT.
 func ComputeETag(path string, fileSize int64) (*ETagResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -43,7 +36,7 @@ func ComputeETag(path string, fileSize int64) (*ETagResult, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if fileSize <= MultipartThreshold {
+	if fileSize < ChunkSize {
 		return computeSingleETag(f)
 	}
 	return computeMultipartETag(f, fileSize)
@@ -73,7 +66,7 @@ func computeMultipartETag(r io.Reader, fileSize int64) (*ETagResult, error) {
 
 		h := md5.New()
 		n, err := io.CopyN(h, r, chunkLen)
-		if err != nil && err != io.EOF {
+		if err != nil {
 			return nil, fmt.Errorf("hashing part %d: %w", partNum, err)
 		}
 

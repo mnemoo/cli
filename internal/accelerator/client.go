@@ -408,7 +408,7 @@ func (c *Client) SpeedTest(ctx context.Context, size int64) (SpeedTestResult, er
 	if err := c.Connect(ctx); err != nil {
 		return SpeedTestResult{}, err
 	}
-	chunkCount := int((size + upload.PartSize - 1) / upload.PartSize)
+	chunkCount := int((size + speedTestChunkSize - 1) / speedTestChunkSize)
 	connections := min(relayParallelConnections, chunkCount)
 	type lane struct {
 		result speedTestLaneResult
@@ -421,7 +421,7 @@ func (c *Client) SpeedTest(ctx context.Context, size int64) (SpeedTestResult, er
 	started := time.Now()
 	remaining := size
 	for remaining > 0 {
-		laneSize := min(remaining, upload.PartSize)
+		laneSize := min(remaining, speedTestChunkSize)
 		laneSizes <- laneSize
 		remaining -= laneSize
 	}

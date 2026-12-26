@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/mnemoo/cli/internal/upload"
 )
 
 func TestAcceleratorStagesEncryptedStreamAndUploadsRemotely(t *testing.T) {
@@ -233,7 +231,7 @@ func TestSpeedTestUsesFourPhysicalRelayConnections(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		result, speedErr := client.SpeedTest(ctx, int64(relayParallelConnections)*upload.PartSize)
+		result, speedErr := client.SpeedTest(ctx, int64(relayParallelConnections)*speedTestChunkSize)
 		done <- outcome{result: result, err: speedErr}
 	}()
 
@@ -297,11 +295,11 @@ func TestSpeedTestRetriesTransientLaneEOF(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	result, err := client.SpeedTest(ctx, upload.PartSize)
+	result, err := client.SpeedTest(ctx, speedTestChunkSize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 2 || result.Bytes != upload.PartSize || result.Connections != 1 {
+	if requests.Load() != 2 || result.Bytes != speedTestChunkSize || result.Connections != 1 {
 		t.Fatalf("transient EOF retry result=%+v requests=%d", result, requests.Load())
 	}
 }

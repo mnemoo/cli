@@ -1,8 +1,33 @@
 package auth
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"os"
 
-func Init() (*User, bool, error) {
+	"github.com/zalando/go-keyring"
+
+	"github.com/mnemoo/cli/internal/api"
+)
+
+func HasEnvSID() bool {
+	return os.Getenv("STAKE_SID") != ""
+}
+
+func NeedsLogin(err error) bool {
+	return errors.Is(err, keyring.ErrNotFound) || errors.Is(err, ErrSessionExpired) ||
+		errors.Is(err, api.ErrInvalidSID) || errors.Is(err, errAccountMismatch)
+}
+
+func Init() (*Session, bool, error) {
+	if sid := os.Getenv("STAKE_SID"); sid != "" {
+		session, err := ValidateSession(sid)
+		if err != nil {
+			return nil, false, fmt.Errorf("STAKE_SID: %w (unset STAKE_SID to use saved accounts)", err)
+		}
+		return session, false, nil
+	}
+
 	cfg, err := LoadConfig()
 	if err != nil {
 		return nil, false, fmt.Errorf("loading config: %w", err)
@@ -13,30 +38,24 @@ func Init() (*User, bool, error) {
 		return nil, true, nil
 	}
 
-	sid, err := GetSID(active.ID)
-	if err != nil {
+	session, err := savedSession(active.ID)
+	if NeedsLogin(err) {
 		return nil, true, nil
 	}
-
-	user, err := ValidateSession(sid)
 	if err != nil {
-		return nil, true, nil
+		return nil, false, err
 	}
 
-	cfg.UpsertAccount(user)
+	cfg.UpsertAccount(session.User)
 	_ = SaveConfig(cfg)
 
-	return user, false, nil
+	return session, false, nil
 }
 
-func Login(sid string) (*User, error) {
-	user, err := ValidateSession(sid)
+func Login(sid string) (*Session, error) {
+	session, err := ValidateSession(sid)
 	if err != nil {
 		return nil, fmt.Errorf("validating session: %w", err)
-	}
-
-	if err := SetSID(user.ID, sid); err != nil {
-		return nil, fmt.Errorf("saving to keyring: %w", err)
 	}
 
 	cfg, err := LoadConfig()
@@ -44,14 +63,17 @@ func Login(sid string) (*User, error) {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
 
-	cfg.UpsertAccount(user)
-	cfg.Active = user.ID
+	if err := SetSID(session.ID, sid); err != nil {
+		return nil, fmt.Errorf("saving to keyring: %w", err)
+	}
+	cfg.UpsertAccount(session.User)
+	cfg.Active = session.ID
 
 	if err := SaveConfig(cfg); err != nil {
 		return nil, fmt.Errorf("saving config: %w", err)
 	}
 
-	return user, nil
+	return session, nil
 }
 
 func Logout(accountID string) error {
@@ -71,7 +93,7 @@ func Logout(accountID string) error {
 	return nil
 }
 
-func SwitchAccount(accountID string) (*User, error) {
+func SwitchAccount(accountID string) (*Session, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
@@ -82,24 +104,19 @@ func SwitchAccount(accountID string) (*User, error) {
 		return nil, ErrAccountNotFound
 	}
 
-	sid, err := GetSID(accountID)
-	if err != nil {
-		return nil, fmt.Errorf("reading keyring: %w", err)
-	}
-
-	user, err := ValidateSession(sid)
+	session, err := savedSession(accountID)
 	if err != nil {
 		return nil, fmt.Errorf("validating session: %w", err)
 	}
 
-	cfg.UpsertAccount(user)
-	cfg.Active = user.ID
+	cfg.UpsertAccount(session.User)
+	cfg.Active = session.ID
 
 	if err := SaveConfig(cfg); err != nil {
 		return nil, fmt.Errorf("saving config: %w", err)
 	}
 
-	return user, nil
+	return session, nil
 }
 
 func ListAccounts() ([]Account, string, error) {

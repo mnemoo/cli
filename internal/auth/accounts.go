@@ -9,7 +9,6 @@ import (
 	"sync"
 )
 
-var ErrSessionExpired = errors.New("session expired")
 var ErrAccountNotFound = errors.New("account not found")
 
 type Account struct {
@@ -24,25 +23,12 @@ type AccountsConfig struct {
 	Accounts []Account `json:"accounts"`
 }
 
-var (
-	configMu   sync.Mutex
-	configDir  string
-	configFile string
-)
+var configMu sync.Mutex
 
 func configPath() (string, error) {
-	if configFile != "" {
-		return configFile, nil
-	}
-
-	// STAKE_CONFIG_DIR is an absolute override — useful for CI, container
-	// deployments, and recording demos against the mock API without
-	// touching the user's real config under ~/Library/Application Support
-	// (macOS) / ~/.config (Linux) / %AppData% (Windows).
+	// Keep CI and demo profiles separate from the user's saved accounts.
 	if override := os.Getenv("STAKE_CONFIG_DIR"); override != "" {
-		configDir = override
-		configFile = filepath.Join(configDir, "accounts.json")
-		return configFile, nil
+		return filepath.Join(override, "accounts.json"), nil
 	}
 
 	dir, err := os.UserConfigDir()
@@ -50,9 +36,7 @@ func configPath() (string, error) {
 		return "", fmt.Errorf("config dir: %w", err)
 	}
 
-	configDir = filepath.Join(dir, "stakecli")
-	configFile = filepath.Join(configDir, "accounts.json")
-	return configFile, nil
+	return filepath.Join(dir, "stakecli", "accounts.json"), nil
 }
 
 func LoadConfig() (*AccountsConfig, error) {

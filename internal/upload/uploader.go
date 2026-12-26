@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"os"
 	"path/filepath"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	maxConcurrentFiles      = 32
-	maxConcurrentTransfers  = 16
-	maxOutstandingTransfers = 32
+	// Match the file and upload semaphores in Studio's Files page.
+	maxConcurrentFiles      = 10
+	maxConcurrentTransfers  = 6
+	maxOutstandingTransfers = maxConcurrentTransfers
 	maxPUTAttempts          = 8
 	maxUploadReinitializes  = 3
 	putRetryBaseDelay       = 500 * time.Millisecond
@@ -152,6 +154,34 @@ func NewUploader(client Client) *Uploader {
 	}
 }
 
+// Studio lists storage keys, but copy and delete take /{kind}/{relative path}.
+// Match a complete directory segment, even when a team or game contains "math".
+func scratchPath(key, kind string) string {
+	for {
+		dir, rest, ok := strings.Cut(key, "/")
+		if !ok {
+			return ""
+		}
+		if dir == "math" || dir == "front" {
+			if dir != kind || rest == "." || !fs.ValidPath(rest) {
+				return ""
+			}
+			return "/" + dir + "/" + rest
+		}
+		key = rest
+	}
+}
+
+func matchesFile(lf *LocalFile, obj api.ScratchObject) bool {
+	if obj.Size != lf.Size {
+		return false
+	}
+	tag := strings.Trim(obj.ETag, `"`)
+	// A single PUT at the boundary can be listed with its plain object MD5.
+	return tag == strings.Trim(lf.ETagResult.ETag, `"`) ||
+		(lf.Size == ChunkSize && len(lf.ETagResult.Parts) == 1 && tag == strings.Trim(lf.ETagResult.Parts[0].ETag, `"`))
+}
+
 func (u *Uploader) Plan(ctx context.Context, team, game, uploadType, localDir string) (*UploadPlan, error) {
 	localFiles, err := ScanDirectory(localDir, uploadType)
 	if err != nil {
@@ -163,28 +193,42 @@ func (u *Uploader) Plan(ctx context.Context, team, game, uploadType, localDir st
 		return nil, fmt.Errorf("listing remote scratch: %w", err)
 	}
 
-	remoteByKey := make(map[string]api.ScratchObject, len(remoteObjects))
-	remoteByETag := make(map[string]api.ScratchObject, len(remoteObjects))
-	for _, obj := range remoteObjects {
-		key := "/" + obj.Key
-		remoteByKey[key] = obj
-		remoteByETag[obj.ETag] = obj
-	}
-
 	plan := &UploadPlan{
 		Team:       team,
 		Game:       game,
 		UploadType: uploadType,
 	}
 
-	localKeys := make(map[string]bool, len(localFiles))
+	localByKey := make(map[string]*LocalFile, len(localFiles))
+	for i := range localFiles {
+		localByKey[localFiles[i].RelPath] = &localFiles[i]
+	}
+	remoteByKey := make(map[string]api.ScratchObject, len(remoteObjects))
+	remoteByETag := make(map[string]api.ScratchObject, len(remoteObjects))
+	for _, obj := range remoteObjects {
+		key := scratchPath(obj.Key, uploadType)
+		if key == "" {
+			continue
+		}
+		obj.Key = key
+		remoteByKey[key] = obj
+		if local := localByKey[key]; local == nil {
+			plan.ToDelete = append(plan.ToDelete, PlanEntry{Action: ActionDelete, RemoteKey: key, Size: obj.Size})
+		} else if !matchesFile(local, obj) {
+			// Uploads run before copies. This source will have different bytes.
+			continue
+		}
+		tag := strings.Trim(obj.ETag, `"`)
+		if old, ok := remoteByETag[tag]; !ok || key < old.Key {
+			remoteByETag[tag] = obj
+		}
+	}
 
 	for i := range localFiles {
 		lf := &localFiles[i]
-		localKeys[lf.RelPath] = true
-		etag := lf.ETagResult.ETag
+		etag := strings.Trim(lf.ETagResult.ETag, `"`)
 
-		if remote, exists := remoteByKey[lf.RelPath]; exists && remote.ETag == etag {
+		if remote, exists := remoteByKey[lf.RelPath]; exists && matchesFile(lf, remote) {
 			plan.Unchanged = append(plan.Unchanged, PlanEntry{
 				Action:    ActionUnchanged,
 				LocalFile: lf,
@@ -194,12 +238,12 @@ func (u *Uploader) Plan(ctx context.Context, team, game, uploadType, localDir st
 			continue
 		}
 
-		if source, found := remoteByETag[etag]; found {
+		if source, found := remoteByETag[etag]; found && source.Size == lf.Size {
 			plan.ToCopy = append(plan.ToCopy, PlanEntry{
 				Action:     ActionCopy,
 				LocalFile:  lf,
 				RemoteKey:  lf.RelPath,
-				SourceKey:  "/" + source.Key,
+				SourceKey:  source.Key,
 				RemoteETag: source.ETag,
 				Size:       lf.Size,
 			})
@@ -212,17 +256,6 @@ func (u *Uploader) Plan(ctx context.Context, team, game, uploadType, localDir st
 			RemoteKey: lf.RelPath,
 			Size:      lf.Size,
 		})
-	}
-
-	for _, obj := range remoteObjects {
-		key := "/" + obj.Key
-		if !localKeys[key] {
-			plan.ToDelete = append(plan.ToDelete, PlanEntry{
-				Action:    ActionDelete,
-				RemoteKey: key,
-				Size:      obj.Size,
-			})
-		}
 	}
 
 	return plan, nil
@@ -280,7 +313,10 @@ func (u *Uploader) Execute(ctx context.Context, plan *UploadPlan, gate *PauseGat
 		for i, e := range plan.ToDelete {
 			paths[i] = e.RemoteKey
 		}
-		_, err := u.Client.DeleteFiles(ctx, plan.Team, plan.Game, paths)
+		resp, err := u.Client.DeleteFiles(ctx, plan.Team, plan.Game, paths)
+		if err == nil && resp != nil && len(resp.FailedPaths) > 0 {
+			err = fmt.Errorf("failed to delete %d file(s) in Studio: %s", len(resp.FailedPaths), strings.Join(resp.FailedPaths, ", "))
+		}
 		for _, e := range plan.ToDelete {
 			report("delete", e.RemoteKey, 0, err)
 		}
@@ -311,12 +347,15 @@ func (u *Uploader) executeUploads(ctx context.Context, plan *UploadPlan, gate *P
 
 		if gate != nil {
 			if err := gate.Wait(ctx); err != nil {
-				return err
+				break
 			}
 		}
 
-		wg.Add(1)
 		sem <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
 
 		go func(e PlanEntry) {
 			defer wg.Done()
@@ -361,7 +400,10 @@ func (u *Uploader) executeUploads(ctx context.Context, plan *UploadPlan, gate *P
 	}
 
 	wg.Wait()
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }
 
 func (u *Uploader) uploadSingleFile(ctx context.Context, team, game string, entry PlanEntry, gate *PauseGate) error {
@@ -373,12 +415,11 @@ func (u *Uploader) uploadSingleFile(ctx context.Context, team, game string, entr
 	}
 	defer func() { _ = file.Close() }()
 
-	ct := guessContentType(lf.AbsPath)
-
 	if lf.Size <= MultipartThreshold {
-		return u.doSinglePartUpload(ctx, team, game, lf, file, ct, gate)
+		return u.doSinglePartUpload(ctx, team, game, lf, file, guessContentType(lf.AbsPath), gate)
 	}
-	return u.doMultiPartUpload(ctx, team, game, lf, file, ct, gate)
+	// Studio sends each part as raw bytes with Axios's default PUT header.
+	return u.doMultiPartUpload(ctx, team, game, lf, file, "application/x-www-form-urlencoded", gate)
 }
 
 func (u *Uploader) doSinglePartUpload(ctx context.Context, team, game string, lf *LocalFile, file *os.File, contentType string, gate *PauseGate) error {
@@ -391,7 +432,13 @@ func (u *Uploader) doSinglePartUpload(ctx context.Context, team, game string, lf
 	}
 
 	for reinitAttempt := 0; ; reinitAttempt++ {
+		// Single-file URL requests share the same limit as the PUTs in Studio.
+		permit, err := u.transfers.acquire(ctx, lf.RelPath)
+		if err != nil {
+			return err
+		}
 		resp, err := u.Client.InitUpload(ctx, body)
+		permit.release()
 		if err != nil {
 			return err
 		}
@@ -655,7 +702,7 @@ func waitForRetry(ctx context.Context, delay time.Duration) error {
 
 // putRetryDelay retries the first isolated transport failure immediately, then
 // backs off to avoid a retry storm across parallel multipart PUTs. The stable
-// per-part spread keeps retries from all 16 transfer lanes synchronized.
+// per-part spread keeps retries from synchronizing across transfer lanes.
 func putRetryDelay(fileName string, partNumber, attempt int) time.Duration {
 	if attempt <= 1 {
 		return 0
@@ -692,7 +739,9 @@ func isRetryablePUT(err error) bool {
 func guessContentType(path string) string {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ct := mime.TypeByExtension(ext); ct != "" {
-		return ct
+		// Browser File.type doesn't include Go's default text charset.
+		mediaType, _, _ := strings.Cut(ct, ";")
+		return mediaType
 	}
 	return "application/octet-stream"
 }

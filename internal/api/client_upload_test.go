@@ -120,3 +120,62 @@ func TestUploadToS3ReturnsTypedHTTPError(t *testing.T) {
 		t.Fatalf("error body was truncated: got %d bytes, want %d", len(uploadErr.Body), len(message))
 	}
 }
+
+func TestStudioFileResponses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cookie, err := r.Cookie("sid"); err != nil || cookie.Value != "test" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("missing Studio headers on %s", r.URL.Path)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/file/game/team/game/scratch/math":
+			_, _ = io.WriteString(w, `[{"key":"math/index.json","etag":"abc","size":12}]`)
+		case "GET /api/file/game/team/game/scratch/front":
+			http.Error(w, "private response", http.StatusServiceUnavailable)
+		case "POST /api/file/upload":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"key":"front/index.html","url":"https://storage.invalid/test"}`)
+		case "POST /api/file/multiupload":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"key":"math/book","uploadID":"id","parts":[{"number":0,"size":104857600,"complete":true,"url":""},{"number":1,"size":17,"complete":false,"url":"https://storage.invalid/part"}]}`)
+		case "POST /api/file/copy":
+			w.WriteHeader(http.StatusOK)
+		case "POST /api/file/complete":
+			w.WriteHeader(http.StatusNoContent)
+		case "POST /api/file/publish/math":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"code":"MISSING","message":"Missing weights","file":"lut.csv","mode":"base"}`)
+		default:
+			t.Errorf("unexpected Studio request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("STAKE_API_URL", server.URL+"/api")
+	c := NewClient("test")
+	ctx := t.Context()
+	files, err := c.ListScratch(ctx, "team", "game", "math")
+	if err != nil || len(files) != 1 || files[0].Key != "math/index.json" {
+		t.Fatalf("unexpected scratch listing (%d files): %v", len(files), err)
+	}
+	single, err := c.InitUpload(ctx, FileUploadBody{Path: "/front/index.html"})
+	if err != nil || single.URL == "" {
+		t.Fatalf("missing upload URL: %v", err)
+	}
+	multi, err := c.InitMultiUpload(ctx, FileMultiUploadBody{Parts: []FilePart{{Number: 1, Size: 104857600}, {Number: 2, Size: 17}}})
+	if err != nil || len(multi.Parts) != 2 || !multi.Parts[0].Complete || multi.Parts[1].Number != 2 {
+		t.Fatalf("unexpected multipart response: %v", err)
+	}
+	if _, err := c.CompleteMultiUpload(ctx, FileCompleteBody{UploadID: multi.UploadID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CopyFile(ctx, "team", "game", "/front/old", "/front/new"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Publish(ctx, "team", "game", "math")
+	if err != nil || !result.IsError() || result.Code != "MISSING" || !strings.Contains(result.Error(), "lut.csv") {
+		t.Fatal("expected a structured missing weights error")
+	}
+	if _, err := c.ListScratch(ctx, "team", "game", "front"); err == nil || !strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "private") {
+		t.Fatal("scratch error should include the status and omit the response body")
+	}
+}
